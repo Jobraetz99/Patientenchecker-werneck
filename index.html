@@ -1609,6 +1609,8 @@ async function loadAll(){
       // Fallback auf fertige Tagesdateien, falls der Flow sie doch einmal liefert.
       const azRoh=ST.azRoh?await loadJSON('arbeitszeiten_roh'+suf+'.json'):null;
       const abwRoh=ST.azRoh?await loadJSON('abwesenheiten_roh'+suf+'.json'):null;
+      // Für die Termine-Community: Arbeitszeiten auch der Tage nach morgen.
+      DATA[suf].azRoh=Array.isArray(azRoh)?azRoh:null;DATA[suf].abwRoh=abwRoh;
       if(Array.isArray(azRoh)){
         DATA[suf].heute.az=buildAZ(azRoh,abwRoh,isoDay(0));
         DATA[suf].morgen.az=buildAZ(azRoh,abwRoh,isoDay(1));
@@ -1836,6 +1838,7 @@ function renderLuecken(){
     +'<div class="tz-lead">Freie Zeitfenster im Terminplan, Therapeut für Therapeut. Jede Lücke ist ein Anruf wert. '
     +'Wer hineinpasst, schlägt das Dashboard beim Klick auf die Lücke selbst vor — sortiert nach Passung, nicht nach Alphabet. '
     +'Die handgepflegte Warteliste liegt daneben.</div></div>';
+  h+='<div id="komBox"></div>';
   h+='<div class="tabs" id="locTabs"></div>';
   h+='<div class="sub-tabs" id="subTabs"></div>';
   h+='<div id="dayBriefing"></div>';
@@ -1844,6 +1847,167 @@ function renderLuecken(){
   renderLocTabs();
   renderSubTabs();
   renderDayView();
+  komRender();
+}
+
+// ═══════════════════════════════════════════════════════════
+// TERMINE-COMMUNITY (07.12.2026)
+// ═══════════════════════════════════════════════════════════
+// Offene Lücken der nächsten Werktage als fertige WhatsApp-Nachricht. Der
+// Knopf öffnet WhatsApp nur mit dem Text — gesendet wird von Hand. In der
+// Nachricht stehen ausschließlich freie Zeiten: Standort, Therapieart, Tag,
+// Tageszeit bzw. Uhrzeit und der Buchungsweg. Kein Therapeut, kein Patient.
+//
+// „Kommuniziert" ist ein eigenes Ereignis im geteilten Aufgabenprotokoll
+// (Art 'komm', ID = die Lücken-ID). Es gilt damit für alle Kollegen, nicht nur
+// in diesem Browser. Ältere Stände des Checkers verwerfen die unbekannte Art
+// beim Laden (siehe AUF_AKT) und stolpern nicht darüber.
+//
+// Eine Lücke, die sich verschiebt (vorne gebucht), hat eine neue Anfangszeit
+// und damit eine neue ID — sie wird dann wieder vorgeschlagen. Das ist Absicht:
+// Es ist ein anderes freies Fenster als das, was gepostet wurde.
+//
+// Fehlen für einen Tag Termine oder Arbeitszeiten, wird nichts gerechnet und
+// der Tag als Lücke in den Daten ausgewiesen.
+const KOM_TAGE_STD=3;
+// Buchungsweg je Standort. LEER, bis er geklärt ist — ein geratener Link in
+// einer Community-Nachricht wäre schlimmer als keiner.
+const KOM_BUCHUNG={werneck:'',kitzingen:''};
+const KOM_ART={wp:'Physiotherapie',we:'Ergotherapie',kz:'Physiotherapie'};
+const KOM_KGG='Gerätetraining (KGG)';
+const KOM_SLOT=20;
+function komTageszeit(d){const m=d.getHours()*60+d.getMinutes();
+  return m<12*60?'vormittags':m<14*60?'mittags':m<17*60?'nachmittags':'abends';}
+const KOM_TZ_REIHE=['vormittags','mittags','nachmittags','abends'];
+// Die nächsten n Werktage (Mo–Fr) ab heute, heute eingeschlossen.
+function komWerktage(n,ab){const out=[];const d=new Date(ab||Date.now());d.setHours(12,0,0,0);
+  for(let i=0;out.length<n&&i<21;i++){const wd=d.getDay();
+    if(wd>=1&&wd<=5)out.push(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'));
+    d.setDate(d.getDate()+1);}
+  return out;}
+function komTagLabel(ds){const d=new Date(ds+'T12:00:00');
+  return d.toLocaleDateString('de-DE',{weekday:'long'})+', '+d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'});}
+function komStunde(d){return fmt(d);}
+// Termine und Arbeitszeiten eines Standort-Reiters für ein Datum suchen.
+// Liefert {tp,az} oder {fehlt:'…'} mit dem Grund.
+function komTagDaten(loc,ds){
+  const dd=DATA[loc.suf];if(!dd)return{fehlt:'keine Daten geladen'};
+  const datum=a=>Array.isArray(a)&&a.length?String(a[0].Beginn||'').slice(0,10):'';
+  let tp=null,az=null;
+  [['heute',dd.heute],['morgen',dd.morgen]].forEach(([k,d])=>{
+    if(!tp&&d&&datum(d.tp)===ds){tp=d.tp;
+      az=(d.az&&d.az.length&&(!d.az[0].OnDay||d.az[0].OnDay===ds))?d.az:null;}});
+  if(!tp)(dd.extraDays||[]).forEach(a=>{if(!tp&&datum(a)===ds)tp=a;});
+  if(!tp)((dd.woche&&Array.isArray(dd.woche.tp))?dd.woche.tp:[]).forEach(a=>{if(!tp&&datum(a)===ds)tp=ohneAbsagen(a);});
+  if(!tp)return{fehlt:'keine Termindaten für diesen Tag'};
+  if(!az&&Array.isArray(dd.azRoh))az=buildAZ(dd.azRoh,dd.abwRoh,ds);
+  if(!az||!az.length)return{fehlt:'keine Arbeitszeiten für diesen Tag im Export'};
+  return filterTP(tp,az,loc.filter);
+}
+// Alle Lücken eines Tages über die Reiter des Standorts. Heute zählen nur
+// Lücken, die noch nicht begonnen haben.
+function komLueckenTag(ds,jetzt){
+  const now=jetzt||new Date();const out={ds,eintraege:[],fehlt:[]};
+  LOCS.forEach(loc=>{
+    const t=komTagDaten(loc,ds);
+    if(t.fehlt){out.fehlt.push({loc:loc.label,grund:t.fehlt});return;}
+    const I=analyzeDay(t.tp,t.az);
+    I.act.forEach(th=>(th.gaps||[]).forEach(g=>{
+      if(g.start<=now)return;
+      const anz=g.kgg?g.frei:Math.floor(g.min/KOM_SLOT);if(anz<1)return;
+      const id=lueckeId(loc.id,ds,th.name,fmt(g.start),!!g.kgg);
+      out.eintraege.push({id,loc:loc.id,art:g.kgg?KOM_KGG:(KOM_ART[loc.id]||loc.label),
+        start:g.start,end:g.end,anz,kgg:!!g.kgg,komm:komIst(id),gefuellt:taskDone(id)});
+    }));
+  });
+  return out;
+}
+// Die Nachricht. Rein aus den Einträgen gebaut, damit sie sich testen lässt.
+//   modus 'tz'  → Tag + Tageszeit, Anzahl je Tageszeit
+//   modus 'uhr' → Uhrzeiten der freien Fenster
+function komNachricht(o){
+  const z=[],arten={};
+  o.eintraege.forEach(e=>{(arten[e.art]=arten[e.art]||[]).push(e);});
+  const einheit=(e,n)=>e.kgg?(n===1?'1 Platz':n+' Plätze'):(n===1?'1 Termin':n+' Termine');
+  z.push('📅 Kurzfristig freie Termine in '+o.standort);
+  z.push(o.tag);
+  Object.keys(arten).sort((a,b)=>a===KOM_KGG?1:b===KOM_KGG?-1:a.localeCompare(b)).forEach(art=>{
+    const es=arten[art].slice().sort((a,b)=>a.start-b.start),kgg=es[0].kgg;
+    let teile=[];
+    if(o.modus==='uhr'){
+      const grp={};es.forEach(e=>{const k=komStunde(e.start)+'–'+komStunde(e.end);grp[k]=(grp[k]||0)+e.anz;});
+      teile=Object.keys(grp).map(k=>k+' Uhr ('+einheit(es[0],grp[k])+')');
+    }else{
+      const grp={};es.forEach(e=>{const k=komTageszeit(e.start);grp[k]=(grp[k]||0)+e.anz;});
+      teile=KOM_TZ_REIHE.filter(k=>grp[k]).map(k=>k+' ('+einheit(es[0],grp[k])+')');
+    }
+    z.push('• '+art+': '+teile.join(', '));
+  });
+  if(o.buchung)z.push('','Buchen: '+o.buchung);
+  return z.join('\n');
+}
+// Ereignis-Topf 'komm': ziel '1' = kommuniziert, '' = zurückgenommen.
+function komIst(id){const e=aufKomm[id];return!!(e&&e.ziel==='1');}
+function komVon(id){const e=aufKomm[id];if(!e||e.ziel!=='1')return'';
+  const wer=(e.oid&&e.oid!=='lokal')?personName(e.oid)+' · ':'';
+  return wer+new Date(e.ts).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});}
+function komModus(){return lsGet('kimojo_kom_modus','tz')==='uhr'?'uhr':'tz';}
+function komTageAnz(){const n=Number(lsGet('kimojo_kom_tage',KOM_TAGE_STD));return n>=1&&n<=10?n:KOM_TAGE_STD;}
+let _komCache={};
+function komPosten(ds){
+  const T=komLueckenTag(ds),offen=T.eintraege.filter(e=>!e.komm&&!e.gefuellt);
+  if(!offen.length){komRender();return;}
+  const txt=komNachricht({standort:ST.name,tag:komTagLabel(ds),eintraege:offen,modus:komModus(),buchung:KOM_BUCHUNG[STANDORT]||''});
+  // Erst WhatsApp öffnen (muss im Klick passieren, sonst blockt der Browser
+  // das Fenster), dann merken. Der Text geht zusätzlich in die Zwischenablage
+  // — für den Fall, dass WhatsApp am Rechner nicht übernimmt.
+  try{navigator.clipboard&&navigator.clipboard.writeText(txt).catch(()=>{});}catch(_){}
+  window.open('https://wa.me/?text='+encodeURIComponent(txt),'_blank','noopener');
+  offen.forEach(e=>aufMerken({a:'komm',id:e.id,cat:'luecke',ziel:'1'}));
+  komRender();
+}
+function komZurueck(ds){
+  komLueckenTag(ds).eintraege.filter(e=>e.komm).forEach(e=>aufMerken({a:'komm',id:e.id,cat:'luecke',ziel:''}));
+  komRender();
+}
+function komVorschau(ds){
+  const el=document.getElementById('komPrev_'+ds);if(!el)return;
+  if(el.style.display==='block'){el.style.display='none';return;}
+  const offen=komLueckenTag(ds).eintraege.filter(e=>!e.komm&&!e.gefuellt);
+  el.textContent=komNachricht({standort:ST.name,tag:komTagLabel(ds),eintraege:offen,modus:komModus(),buchung:KOM_BUCHUNG[STANDORT]||''});
+  el.style.display='block';
+}
+function komRender(){
+  const el=document.getElementById('komBox');if(!el)return;
+  const modus=komModus(),n=komTageAnz(),buchung=KOM_BUCHUNG[STANDORT]||'';
+  let h='<div class="summary"><h2>📣 Termine-Community</h2>'
+    +'<div class="tz-lead">Offene Lücken der nächsten Werktage. Der Knopf öffnet WhatsApp mit fertigem Text — senden musst du selbst. '
+    +'Gepostete Lücken gelten danach für alle als „kommuniziert“ und werden nicht erneut vorgeschlagen.</div>'
+    +'<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:12px;margin-top:8px">'
+    +'<label>Werktage: <select onchange="lsSet(\'kimojo_kom_tage\',Number(this.value));komRender()">'
+    +[1,2,3,4,5].map(i=>'<option'+(i===n?' selected':'')+'>'+i+'</option>').join('')+'</select></label>'
+    +'<label><input type="radio" name="komModus"'+(modus==='tz'?' checked':'')+' onchange="lsSet(\'kimojo_kom_modus\',\'tz\');komRender()"> Tag + Tageszeit</label>'
+    +'<label><input type="radio" name="komModus"'+(modus==='uhr'?' checked':'')+' onchange="lsSet(\'kimojo_kom_modus\',\'uhr\');komRender()"> genaue Uhrzeiten</label>'
+    +'</div>';
+  if(!buchung)h+='<div class="tp-hint" style="margin-top:8px">⚠ Für '+esc(ST.name)+' ist noch kein Buchungsweg hinterlegt — die Nachricht endet ohne „Buchen: …“.</div>';
+  komWerktage(n).forEach(ds=>{
+    const T=komLueckenTag(ds),offen=T.eintraege.filter(e=>!e.komm&&!e.gefuellt),komm=T.eintraege.filter(e=>e.komm);
+    const sum=es=>{const p=es.filter(e=>!e.kgg).reduce((s,e)=>s+e.anz,0),k=es.filter(e=>e.kgg).reduce((s,e)=>s+e.anz,0);
+      return [p?p+' Termin'+(p>1?'e':''):'',k?k+' KGG-Pl'+(k>1?'ätze':'atz'):''].filter(Boolean).join(' · ');};
+    h+='<div class="ac" style="align-items:flex-start"><span style="font-size:16px">🗓️</span><div class="ac-b">'
+      +'<div class="ac-t">'+esc(komTagLabel(ds))+' — '+(offen.length?sum(offen)+' offen':'nichts offen')+'</div>';
+    if(komm.length){const v=komVon(komm[0].id);
+      h+='<div class="ac-s">✓ kommuniziert: '+sum(komm)+(v?' · '+esc(v):'')
+        +' · <a href="#" onclick="komZurueck(\''+ds+'\');return false">zurücknehmen</a></div>';}
+    T.fehlt.forEach(f=>{h+='<div class="ac-s" style="color:var(--amber)">⚠ '+esc(f.loc)+': '+esc(f.grund)+' — nicht berechnet</div>';});
+    if(offen.length)h+='<div class="ac-s"><a href="#" onclick="komVorschau(\''+ds+'\');return false">Text ansehen</a></div>'
+      +'<pre id="komPrev_'+ds+'" style="display:none;white-space:pre-wrap;font-size:12px;background:var(--bg,#f6f6f6);padding:8px;border-radius:8px;margin-top:6px"></pre>';
+    h+='</div>';
+    if(offen.length)h+='<span class="ac-p" style="cursor:pointer;background:#25D366;color:#fff;white-space:nowrap" onclick="komPosten(\''+ds+'\')" title="WhatsApp mit fertigem Text öffnen">In Termine-Community posten</span>';
+    h+='</div>';
+  });
+  h+='</div>';
+  el.innerHTML=h;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -5803,6 +5967,7 @@ const AUF_GUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 let aufEv=[];              // alle geladenen Ereignisse
 let aufStand={};           // Aufgaben-ID       -> jüngstes check-Ereignis
+let aufKomm={};            // Lücken-ID         -> jüngstes komm-Ereignis (Termine-Community)
 let aufZuw={};             // ID, 'kat:'+c oder 'area:'+a -> jüngstes zuw-Ereignis
 let aufBer={};             // Aufgaben-ID       -> jüngstes ber-Ereignis (Bereich)
 let aufFrist={};           // Aufgaben-ID       -> jüngstes frist-Ereignis
@@ -5842,12 +6007,13 @@ function aufKatVon(id){return AUF_PRAEFIX[String(id||'').split('|')[0]]||'sonst'
 //   ber   -> Bereich der Aufgabe (nutzt ziel: '' | 'tg' | 'bo')
 //   frist -> Fälligkeitsdatum    (nutzt ziel: '' | 'YYYY-MM-DD')
 //   notiz -> Freitext            (nutzt ziel)
-const AUF_AKT={check:1,zuw:1,ber:1,frist:1,notiz:1};
+//   komm  -> In die Termine-Community gepostet (nutzt ziel: '1' | '')
+const AUF_AKT={check:1,zuw:1,ber:1,frist:1,notiz:1,komm:1};
 function aufMonatVon(ts){const d=new Date(ts||Date.now());return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
 function aufEvKey(e){return e.oid+'|'+e.a+'|'+e.id+'|'+e.ts;}
 
 function aufAbleiten(){
-  aufStand={};aufZuw={};aufBer={};aufFrist={};aufNotiz={};
+  aufStand={};aufZuw={};aufBer={};aufFrist={};aufNotiz={};aufKomm={};
   // Gleichstand auf die Millisekunde ist selten, aber möglich. Dann entscheidet
   // die Konto-ID: willkürlich, aber auf jedem Gerät gleich. Ohne diese Regel
   // könnten zwei Browser dauerhaft verschiedene Haken zeigen, und niemand fände
@@ -5858,7 +6024,7 @@ function aufAbleiten(){
   // Notiz einer Aufgabe sind unabhängige Angaben — lägen sie in einem Topf,
   // würde das Setzen einer Frist die Zuständigen überschreiben, weil nur das
   // jüngste gilt.
-  const toepfe={check:aufStand,zuw:aufZuw,ber:aufBer,frist:aufFrist,notiz:aufNotiz};
+  const toepfe={check:aufStand,zuw:aufZuw,ber:aufBer,frist:aufFrist,notiz:aufNotiz,komm:aufKomm};
   aufEv.forEach(e=>{
     if(!e||!e.id||!e.ts)return;
     const topf=toepfe[e.a];if(topf)nimm(topf,e);
@@ -7316,7 +7482,7 @@ function rerenderTasks(){
   else if(curView==='potential')renderPotential();
   else if(curView==='verplanung')renderVerplanung();
   else if(curView==='team')renderTeamReport();
-  else if(curView==='luecken')renderDayView();
+  else if(curView==='luecken'){renderDayView();komRender();}
   // „Offene Rezepte" trägt seit der Vereinheitlichung dieselbe Aufgabenleiste.
   // Ohne diese Zeile bliebe ein dort gesetzter Status stehen, bis jemand den
   // Reiter wechselt — er wäre gespeichert, aber unsichtbar, und das sieht aus

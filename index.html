@@ -920,6 +920,24 @@ body{
 .ort-l:hover{color:var(--dark)}
 .ort-l.a{background:var(--card);color:var(--primary);font-weight:600;box-shadow:0 1px 2px rgba(17,17,20,.08)}
 .kz-fehlt{background:var(--amber-bg);color:var(--amber);border:1px solid #EFE3C8;border-radius:10px;padding:14px 16px;font-size:13.5px;line-height:1.55;margin:8px 0 18px}
+/* Rückblick: Therapeuten-Verlauf und Historie (16.12.2026) */
+.vl-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 10px}
+.vl-titel{font-family:Inter;font-size:13px;font-weight:600}
+.vl-kopf{font-size:12px;margin:0 0 10px;color:var(--text,inherit)}
+.vl-fuss{font-size:10px;color:var(--muted);margin-top:8px;line-height:1.5}
+.vl-hinweis{background:var(--sunken);border:1px dashed var(--border);border-radius:10px;padding:14px 16px;font-size:12px;color:var(--muted);line-height:1.5}
+.vl-tab{border-collapse:collapse;font-size:11px;min-width:640px;width:100%}
+.vl-tab th{font-family:Inter;font-size:10px;font-weight:600;text-align:center;padding:6px 4px;border-bottom:1px solid var(--border)}
+.vl-tab th:first-child,.vl-tab td.vl-name{text-align:left}
+.vl-tab th span,.vl-tab td span{display:block;font-size:9px;color:var(--muted);font-weight:400}
+.vl-tab td{text-align:center;padding:5px 4px;border-bottom:1px solid var(--border)}
+.vl-tab td.vl-name{font-weight:600;white-space:nowrap}
+.vl-tab .vl-klick{cursor:pointer}
+.vl-tab .vl-leer{background:var(--sunken);color:var(--muted);cursor:pointer}
+.vl-tab td.vl-aus{color:var(--muted)}
+.vl-tab td.vl-sum{border-left:1px solid var(--border)}
+.vl-tab tr.vl-praxis td{border-top:2px solid var(--border)}
+.vl-leer-bar{display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--muted);background:var(--sunken)!important;border:1px dashed var(--border)}
 </style>
 </head>
 <body>
@@ -1237,6 +1255,9 @@ let overduePatients=[],currentSort={col:'daysAgo',asc:false},minWeeks=2,standort
 let offenTV=[],offenKatFilter='aktiv',offenWeeks=2;
 let auslastungData={werneck:[]},selectedKW=0;
 let histKWs=null,histSelKW=null,histRaw=null,histSelDay=null;
+// Rückblick aus den Kennzahlen-Monatsdateien (siehe kennHistLaden).
+// ctrlVerlauf: Reiter „Verlauf" bei den Therapeuten statt Heute/Morgen.
+let KENN_HIST=null,ctrlVerlauf=false,vlModus='woche',vlTag=null,vlKW=0,histLoc=LOCS[0].id,histKennSel=null;
 // Telefonie (Webex-CDR): Tagessummen aus telefonie_kimojo.json — eine Datei für
 // beide Praxen, deshalb absoluter Pfad statt BASE. Bleibt null, solange der
 // Webex-Flow noch nicht läuft; der Reiter zeigt dann eine Anleitung statt einer
@@ -1753,6 +1774,9 @@ async function loadAll(){
         // fehlt sie, rechnet der Reiter wie bisher ab Ausstellungsdatum weiter.
         const histRoh=await loadJSON('termine_historie'+loc.suf+'.json');
         const dd=DATA[loc.suf]||{};
+        // Dieselbe Datei liefert die internen Einträge vergangener Tage für die
+        // Wochenübersicht „Interne Termine" (16.12.2026).
+        if(DATA[loc.suf])DATA[loc.suf].internHist=internAusHist(histRoh);
         const hTP=(dd.heute&&dd.heute.tp)||[],mTP=(dd.morgen&&dd.morgen.tp)||[];
         const hDs=hTP.length?String(hTP[0].Beginn).slice(0,10):isoDay(0);
         const mDs=mTP.length?String(mTP[0].Beginn).slice(0,10):hDs;
@@ -1793,6 +1817,10 @@ async function loadAll(){
       histRaw=ST.dat.hist?await loadJSON(ST.dat.hist,true):null;
       if(histRaw)histKWs=hProKW(histRaw,{},()=>'physio');
     }catch(e){console.warn('Historie:',e);}
+    // Rückblick: die Tageswerte, die der Checker selbst in die Kennzahlen-
+    // Monatsdateien schreibt. Fehlt eine Datei, bleibt der Verlauf leer und sagt das.
+    try{lt.textContent='Lade Verlauf...';KENN_HIST=await kennHistLaden();}
+    catch(e){KENN_HIST=null;console.warn('Verlauf:',e);}
 
     // Telefonie — Webex-CDR als rohe Call Legs, eine Datei je Monat. Alle
     // optional: fehlen sie, erklärt der Reiter selbst, was noch fehlt. Die
@@ -2482,6 +2510,11 @@ function gatherInternTP(suf){
   (d.extraDays||[]).forEach(a=>{if(Array.isArray(a))src.push(...a.flat());});
   if(d.heute&&Array.isArray(d.heute.tp))src.push(...d.heute.tp);
   if(d.morgen&&Array.isArray(d.morgen.tp))src.push(...d.morgen.tp);
+  // Vergangene (und spätere) Tage aus termine_historie und, für ältere Monate,
+  // aus dem Monatsarchiv. Die Tagesdateien stehen vorne und gewinnen beim
+  // Entdoppeln, weil sie mit demselben Schlüssel gebildet werden.
+  if(d.internHist&&Array.isArray(d.internHist.tp))src.push(...d.internHist.tp);
+  Object.values(d.internArchiv||{}).forEach(a=>{if(a&&Array.isArray(a.tp))src.push(...a.tp);});
   const seen=new Set(),out=[];
   src.forEach(t=>{
     if(t.PatientId||t.Art===1||t.Art===4)return; // nur interne Termine
@@ -2520,15 +2553,25 @@ function renderInternBlocks(){
   h+=`<button class="kw-btn" onclick="internKWNav(1)">→</button>`;
   if(internKW!==0)h+=`<button class="hdr-btn" style="font-size:9px" onclick="internKW=0;renderInternBlocks()">heute</button>`;
   h+=`</div>`;
-  if(!hasWoche)h+='<div style="font-size:9px;color:var(--amber);margin-bottom:6px">⚠ Nur heute + morgen geladen. Ganze Woche: terminplan_woche-Export nötig.</div>';
+  const ih=DATA[loc.suf]&&DATA[loc.suf].internHist;
+  const abd={};days.forEach(d=>{abd[dsOf(d)]=internAbdeckung(loc,dsOf(d));});
+  const fehltTage=days.filter(d=>abd[dsOf(d)]!=='ok');
+  if(fehltTage.some(d=>abd[dsOf(d)]==='laedt'))h+='<div style="font-size:9px;color:var(--muted);margin-bottom:6px">Lade Monatsarchiv …</div>';
+  else if(ih&&ih.ab)h+='<div style="font-size:9px;color:var(--muted);margin-bottom:6px">Vergangene Tage aus termine_historie'+esc(loc.suf)+'.json · interne Einträge liefert thevea ab '+esc(vlLabel(ih.ab,{day:'2-digit',month:'2-digit',year:'numeric'}))+'.'
+    +(fehltTage.length?' <b style="color:var(--amber)">'+fehltTage.length+' Tag'+(fehltTage.length===1?'':'e')+' dieser Woche ohne Daten.</b>':'')+'</div>';
+  else if(!hasWoche)h+='<div style="font-size:9px;color:var(--amber);margin-bottom:6px">⚠ Nur heute + morgen geladen'+(ih?'':' — termine_historie'+esc(loc.suf)+'.json fehlt')+'. Tage ohne Daten sind grau markiert.</div>';
   h+='<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:10px">';
   INTERN_TYP.forEach(t=>{const n=inWeek.filter(o=>o.typ.k===t.k).length;h+=`<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:3px;background:${t.co};display:inline-block"></span>${t.l} (${n})</span>`;});
   h+='</div>';
   h+=`<div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:4px">`;
   days.forEach(d=>{const ds=dsOf(d);const list=(byDay[ds]||[]).sort((a,b)=>a.beg-b.beg);const isToday=ds===dsOf(today);
-    h+=`<div style="flex:1;min-width:150px;background:var(--card);border:1px solid ${isToday?'var(--teal)':'var(--border)'};border-radius:12px;padding:8px">`;
+    const ohne=abd[ds]!=='ok'&&!list.length;
+    h+=`<div style="flex:1;min-width:150px;background:${ohne?'var(--sunken)':'var(--card)'};border:1px ${ohne?'dashed':'solid'} ${isToday?'var(--teal)':'var(--border)'};border-radius:12px;padding:8px">`;
     h+=`<div style="font-family:Inter;font-size:11px;font-weight:600;margin-bottom:6px${isToday?';color:var(--teal)':''}">${d.toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit'})}</div>`;
-    if(!list.length)h+=`<div style="font-size:9px;color:var(--muted)">–</div>`;
+    // „–" heißt: Daten da, nichts Internes eingetragen. „keine Daten" heißt:
+    // Für diesen Tag liegt keine Quelle vor — das ist nicht dasselbe.
+    if(ohne)h+=`<div style="font-size:9px;color:var(--muted)">${abd[ds]==='laedt'?'lädt …':'keine Daten'}</div>`;
+    else if(!list.length)h+=`<div style="font-size:9px;color:var(--muted)">–</div>`;
     list.forEach(o=>{
       h+=`<div style="border-left:3px solid ${o.typ.co};padding:3px 6px;margin-bottom:4px;background:var(--sunken);border-radius:0 6px 6px 0">`;
       h+=`<div style="font-size:10px;font-weight:700;color:${o.typ.co}">${fmt(o.beg)}–${fmt(o.end)} · ${o.typ.l}</div>`;
@@ -2537,7 +2580,274 @@ function renderInternBlocks(){
     });
     h+=`</div>`;});
   h+=`</div>`;
-  if(!inWeek.length)h+=`<div style="font-size:10px;color:var(--muted);margin-top:6px">Keine internen Termine in dieser KW – es sind nur die exportierten Tage verfügbar (rund um diese Woche).</div>`;
+  if(!inWeek.length)h+=`<div style="font-size:10px;color:var(--muted);margin-top:6px">${fehltTage.length?'Keine internen Termine an den Tagen mit Daten; die grau gestrichelten Tage haben keine Quelle.':'Keine internen Termine in dieser KW.'}</div>`;
+  el.innerHTML=h;
+}
+
+// ═══════════════════════════════════════════════════════════
+// RÜCKBLICK (16.12.2026)
+// Interne Termine vergangener Tage: aus termine_historie{suf}.json (thevea,
+// ein halbes Jahr zurück und voraus) und für ältere Monate aus dem Archiv des
+// Flows „Cockpit Monatsarchiv" (Dateien Export/archiv/termine_{id}_JJJJ-MM.json).
+// Therapeuten-Verlauf und Auslastungs-Historie: aus den Tageswerten, die der
+// Checker selbst in kennzahlen/kennzahlen-JJJJ-MM.json schreibt (kennBau).
+// Nichts wird nachgerechnet oder geschätzt: Ein Tag ohne Quelle steht als
+// „keine Daten" da.
+// ═══════════════════════════════════════════════════════════
+function vlDs(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function vlLabel(ds,o){return new Date(ds+'T12:00:00').toLocaleDateString('de-DE',o||{weekday:'short',day:'2-digit',month:'2-digit'});}
+function vlMontag(off){const t=new Date();t.setHours(12,0,0,0);t.setDate(t.getDate()-((t.getDay()+6)%7)+off*7);return t;}
+function vlWoche(off){const m=vlMontag(off);return[0,1,2,3,4].map(i=>{const d=new Date(m);d.setDate(m.getDate()+i);return vlDs(d);});}
+// Nächster bzw. voriger Werktag (Mo–Fr).
+function vlSchritt(ds,step){const d=new Date(ds+'T12:00:00');do{d.setDate(d.getDate()+step);}while(d.getDay()===0||d.getDay()===6);return vlDs(d);}
+function vlStd(min){min=Math.round(min||0);return Math.floor(min/60)+'h'+(min%60?' '+(min%60)+'m':'');}
+// Patientenzeit eines Therapeuten. Seit 16.12.2026 steht sie in der Datei;
+// für ältere Tage folgt sie aus der gespeicherten (gerundeten) Quote.
+function vlPg(t){return t.pg!=null?t.pg:(t.au||0)*(t.wm||0)/100;}
+function vlHinweis(html){return'<div class="vl-hinweis">'+html+'</div>';}
+
+// ── Interne Termine aus termine_historie / Archiv ──
+function internLokalIso(d){return vlDs(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':00';}
+// thevea-GraphQL-Termine → Terminplan-Schreibweise, nur interne Einträge
+// (SonstigerTermin). Die Zeiten kommen in UTC und werden hier lokal.
+// von/bis: Zeitraum der Datei. ab: erster Tag mit internem Eintrag — davor hat
+// thevea keine internen Einträge exportiert (Werneck Physio: 27.07.2026).
+function internAusHist(roh){
+  if(!roh)return null;
+  const arr=[];
+  const schluck=x=>{
+    if(!x)return;if(Array.isArray(x)){x.forEach(schluck);return;}if(typeof x!=='object')return;
+    if(x.data&&typeof x.data==='object')return schluck(x.data);
+    if(Array.isArray(x.termine))return schluck(x.termine);
+    if(Array.isArray(x.nodes))return schluck(x.nodes);
+    arr.push(x);};
+  schluck(roh);if(!arr.length)return null;
+  let von=null,bis=null,ab=null;const tp=[];
+  arr.forEach(t=>{
+    const f=t&&(t.from||t.Beginn);if(!f)return;
+    const b=new Date(f);if(isNaN(b))return;
+    const ds=vlDs(b);if(!von||ds<von)von=ds;if(!bis||ds>bis)bis=ds;
+    if(t.__typename!=='SonstigerTermin')return;
+    if(!ab||ds<ab)ab=ds;
+    const e=new Date(t.until||t.Ende||f);
+    const ma=t.mitarbeiter&&(t.mitarbeiter.person||t.mitarbeiter);
+    tp.push({Beginn:internLokalIso(b),Ende:internLokalIso(isNaN(e)?b:e),Art:0,PatientId:null,
+      Bezeichnung:t.title||'',Titel:t.title||'',
+      Mitarbeiter:ma&&ma.id!=null?[{Id:ma.id,Vorname:ma.vorname||'',Nachname:ma.nachname||''}]:[]});
+  });
+  return{tp,von,bis,ab};
+}
+function internLiveTage(suf){
+  const d=DATA[suf]||{},s=new Set();
+  const add=a=>{if(!Array.isArray(a))return;const x=a.flat().find(t=>t&&t.Beginn);if(x)s.add(String(x.Beginn).slice(0,10));};
+  if(d.woche&&Array.isArray(d.woche.tp))d.woche.tp.forEach(add);
+  (d.extraDays||[]).forEach(add);add(d.heute&&d.heute.tp);add(d.morgen&&d.morgen.tp);
+  return s;
+}
+// 'ok' = Quelle vorhanden · 'fehlt' = keine Quelle · 'laedt' = Archiv kommt gleich
+function internAbdeckung(loc,ds){
+  const d=DATA[loc.suf]||{};
+  if(internLiveTage(loc.suf).has(ds))return'ok';
+  const ih=d.internHist;
+  if(ih&&ih.ab&&ds>=ih.ab&&ds>=ih.von&&ds<=ih.bis)return'ok';
+  // Im Zeitraum der Historie, aber ohne interne Einträge: Das ist eine echte
+  // Lücke im Export, kein Archivfall. Kitzingen hat kein thevea-Archiv.
+  if((ih&&ds>=ih.von)||STANDORT!=='werneck')return'fehlt';
+  const m=ds.slice(0,7),ar=(d.internArchiv||{})[m];
+  if(ar===undefined){internArchivLaden(loc,m);return'laedt';}
+  return(ar&&ar.ab&&ds>=ar.ab&&ds<=ar.bis)?'ok':'fehlt';
+}
+const _internArchivLaeuft=new Set();
+async function internArchivLaden(loc,m){
+  const key=loc.suf+'|'+m;if(_internArchivLaeuft.has(key))return;_internArchivLaeuft.add(key);
+  const d=DATA[loc.suf];if(!d)return;
+  let roh=null;try{roh=await loadJSONAbs(ST.ablage+'archiv/termine_'+loc.id+'_'+m+'.json');}catch(e){roh=null;}
+  d.internArchiv=d.internArchiv||{};d.internArchiv[m]=roh?internAusHist(roh):null;
+  renderInternBlocks();
+}
+
+// ── Kennzahlen-Tageswerte ──
+// Liest die Monatsdateien rückwärts ab dem laufenden Monat, bis eine fehlt.
+// Ein Tag steht manchmal in zwei Dateien (der Monatserste im Vormonat); dann
+// gilt der Eintrag aus der Datei seines eigenen Monats.
+async function kennHistLaden(){
+  const tage={},monate=[];
+  const d=new Date();d.setDate(1);d.setHours(12,0,0,0);
+  for(let i=0;i<24;i++){
+    const m=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+    d.setMonth(d.getMonth()-1);
+    let f=null;try{f=await loadJSONAbs(kennDatei(m));}catch(e){f=null;}
+    if(!f||!Array.isArray(f.tage)){if(monate.length||i>=1)break;continue;}
+    monate.push(m);
+    f.tage.forEach(t=>{
+      if(!t||!t.ds||!t.loc)return;
+      const eigen=String(t.ds).slice(0,7)===m;
+      const z=tage[t.ds]||(tage[t.ds]={ds:t.ds,loc:{},eigen:{}});
+      Object.keys(t.loc).forEach(lid=>{
+        const x=t.loc[lid];if(!x||!x.heute)return;
+        if(!z.loc[lid]||(eigen&&!z.eigen[lid])){z.loc[lid]=x.heute;z.eigen[lid]=eigen;}
+      });
+    });
+  }
+  if(!monate.length)return null;
+  return{tage,monate:monate.sort()};
+}
+function kennTag(ds,lid){const z=KENN_HIST&&KENN_HIST.tage[ds];return(z&&z.loc[lid])||null;}
+function kennErster(lid){return Object.keys((KENN_HIST&&KENN_HIST.tage)||{}).filter(ds=>kennTag(ds,lid)).sort()[0]||null;}
+function vlFehltText(ds,lid){
+  if(ds>isoDay(0))return'liegt in der Zukunft';
+  const e=kennErster(lid);
+  if(!e||ds<e)return'vor Beginn der Aufzeichnung'+(e?' ('+vlLabel(e,{day:'2-digit',month:'2-digit',year:'numeric'})+')':'');
+  return'keine Tageswerte gespeichert. Sie entstehen nur, wenn der Checker an dem Tag geöffnet war und die Termindaten des Standorts geladen hat';
+}
+
+// ── Therapeuten · Verlauf ──
+function renderVerlaufCtrl(){
+  const el=document.getElementById('therapeutenCtrl');if(!el)return;
+  const loc=LOCS.find(l=>l.id===curLoc)||LOCS[0];
+  const heute=isoDay(0);
+  let h='<div class="vl-bar">';
+  h+=`<button class="stab${vlModus==='woche'?' a':''}" onclick="vlModus='woche';renderVerlaufCtrl()">Woche</button>`;
+  h+=`<button class="stab${vlModus==='tag'?' a':''}" onclick="vlModus='tag';renderVerlaufCtrl()">Tag</button>`;
+  if(!KENN_HIST){el.innerHTML=h+'</div>'+vlHinweis('Kein Verlauf geladen: Die Kennzahlen-Monatsdateien ('+esc(KENN_DIR)+'kennzahlen-JJJJ-MM.json) waren nicht lesbar.');return;}
+  if(vlModus==='tag'){
+    if(!vlTag)vlTag=vlSchritt(heute,-1);
+    const nach=vlSchritt(vlTag,1);
+    h+=`<button class="kw-btn" onclick="vlTag=vlSchritt(vlTag,-1);renderVerlaufCtrl()">←</button>`;
+    h+=`<span class="vl-titel">${esc(vlLabel(vlTag,{weekday:'long',day:'2-digit',month:'2-digit',year:'numeric'}))}</span>`;
+    h+=`<button class="kw-btn"${nach>heute?' disabled style="opacity:.3"':''} onclick="vlTag=vlSchritt(vlTag,1);renderVerlaufCtrl()">→</button>`;
+    h+='</div>'+vlTagHtml(loc,vlTag);
+  }else{
+    const tage=vlWoche(vlKW);
+    h+=`<button class="kw-btn" onclick="vlKW--;renderVerlaufCtrl()">←</button>`;
+    h+=`<span class="vl-titel">KW ${isoWeek(new Date(tage[0]+'T12:00:00'))} · ${vlLabel(tage[0],{day:'2-digit',month:'2-digit'})}–${vlLabel(tage[4],{day:'2-digit',month:'2-digit',year:'numeric'})}</span>`;
+    h+=`<button class="kw-btn"${vlKW>=0?' disabled style="opacity:.3"':''} onclick="vlKW++;renderVerlaufCtrl()">→</button>`;
+    if(vlKW!==0)h+=`<button class="hdr-btn" style="font-size:9px" onclick="vlKW=0;renderVerlaufCtrl()">diese Woche</button>`;
+    h+='</div>'+vlWocheHtml(loc,tage);
+  }
+  el.innerHTML=h;
+}
+function vlTagHtml(loc,ds){
+  const k=kennTag(ds,loc.id);
+  if(!k)return vlHinweis('<b>'+esc(loc.label)+' · '+esc(vlLabel(ds))+':</b> '+esc(vlFehltText(ds,loc.id))+'.');
+  const th=(k.thListe||[]).slice().sort((a,b)=>(b.au||0)-(a.au||0));
+  let h='<div class="vl-kopf">';
+  h+=`Praxis <b style="color:${auslColor(k.ausl||0)}">${k.ausl!=null?k.ausl:'–'} %</b> · Schnitt je Therapeut <b>${k.auslSchnitt!=null?k.auslSchnitt:'–'} %</b> · ${k.termine||0} Termine · ${k.th||0} Therapeuten${k.abwesend?' · '+k.abwesend+' abwesend':''} · ${k.freiMin||0} min Lücken`;
+  if(ds===isoDay(0))h+=' · <span style="color:var(--amber)">heute: Zwischenstand</span>';
+  if(k.nachgerechnet)h+=' · aus dem Termin-Archiv nachgerechnet';
+  h+='</div>';
+  if(!th.length)return h+vlHinweis('Für diesen Tag ist keine Therapeutenliste gespeichert.');
+  h+='<div class="tg">';
+  th.forEach(t=>{
+    const au=t.au||0,auC=auslColor(au),lu=t.min||0;
+    h+=`<div class="tc-card ${lu>0?'hg':'fu'}"><div class="tt"><span class="tn">${esc(t.name)}</span><span class="tb ${lu>0?'bg':'bf'}">${lu>0?lu+'min':'Voll ✓'}</span></div>`;
+    h+=`<div class="tm"><span>🕐 <b>${vlStd(t.wm)}</b></span><span>👤 <b>${t.pc||0}</b></span><span>📊 <b style="color:${auC}">${au}%</b></span></div>`;
+    h+=`<div class="aw"><div class="ab"><div class="af" style="width:${Math.min(100,au)}%;background:${auC}"></div></div><div class="ai"><span>${Math.round(t.wm||0)}min AZ${t.n?' · '+t.n+' Lücke'+(t.n===1?'':'n'):''}</span><span style="color:${auC};font-weight:600">${au}%</span></div></div></div>`;
+  });
+  h+='</div>';
+  h+='<div class="vl-fuss">Letzter gespeicherter Stand des Tages aus kennzahlen-'+esc(ds.slice(0,7))+'.json. Arbeitszeit als Summe, ohne Uhrzeiten; Abwesende stehen nur als Anzahl in der Datei.</div>';
+  return h;
+}
+function vlWocheHtml(loc,tage){
+  const heute=isoDay(0);
+  const K=tage.map(ds=>kennTag(ds,loc.id));
+  if(!K.some(Boolean))return vlHinweis('<b>'+esc(loc.label)+':</b> Für diese Woche sind keine Tageswerte gespeichert ('+esc(vlFehltText(tage[0],loc.id))+').');
+  const namen=[...new Set(K.flatMap(k=>k?(k.thListe||[]).map(t=>t.name):[]))].sort((a,b)=>a.localeCompare(b,'de'));
+  let h='<div style="overflow-x:auto"><table class="vl-tab"><tr><th>Therapeut</th>';
+  tage.forEach((ds,i)=>{h+=`<th class="${K[i]?'vl-klick':'vl-leer'}" onclick="vlModus='tag';vlTag='${ds}';renderVerlaufCtrl()">${esc(vlLabel(ds))}${K[i]?'':'<span>'+(ds>heute?'kommt noch':'keine Daten')+'</span>'}</th>`;});
+  h+='<th>Woche</th></tr>';
+  namen.forEach(n=>{
+    let sw=0,sp=0,st=0;
+    h+=`<tr><td class="vl-name">${esc(n)}</td>`;
+    K.forEach(k=>{
+      if(!k){h+='<td class="vl-leer">–</td>';return;}
+      const t=(k.thListe||[]).find(x=>x.name===n);
+      if(!t){h+='<td class="vl-aus" title="an diesem Tag nicht in der Liste (nicht eingeplant oder abwesend)">·</td>';return;}
+      sw+=t.wm||0;sp+=vlPg(t);st+=t.pc||0;
+      h+=`<td><b style="color:${auslColor(t.au||0)}">${t.au||0} %</b><span>${t.pc||0} T. · ${vlStd(t.wm)}</span></td>`;
+    });
+    const w=sw>0?Math.round(100*sp/sw):null;
+    h+=`<td class="vl-sum">${w!=null?'<b style="color:'+auslColor(w)+'">'+w+' %</b><span>'+st+' T. · '+vlStd(sw)+'</span>':'–'}</td></tr>`;
+  });
+  let PW=0,PG=0,PT=0;
+  h+='<tr class="vl-praxis"><td class="vl-name">Praxis</td>';
+  K.forEach(k=>{
+    if(!k){h+='<td class="vl-leer">–</td>';return;}
+    PW+=k.wm||0;PG+=k.pg||0;PT+=k.termine||0;
+    h+=`<td><b style="color:${auslColor(k.ausl||0)}">${k.ausl!=null?k.ausl:'–'} %</b><span>${k.termine||0} Termine</span></td>`;
+  });
+  const pw=PW>0?Math.round(100*PG/PW):null;
+  h+=`<td class="vl-sum">${pw!=null?'<b style="color:'+auslColor(pw)+'">'+pw+' %</b><span>'+PT+' Termine</span>':'–'}</td></tr></table></div>`;
+  const n=K.filter(Boolean).length,soll=tage.filter(ds=>ds<=heute).length;
+  h+=`<div class="vl-fuss">${n} von ${soll} Arbeitstagen bis heute mit gespeicherten Werten${n<soll?' — <b style="color:var(--amber)">die Wochenwerte gelten nur für diese Tage</b>':''}. `
+    +'Quote = Patientenzeit ÷ Arbeitszeit, Wochenwert = Summe der Tage. „·" = an dem Tag nicht in der Liste. Tag anklicken für die Karten.</div>';
+  return h;
+}
+function vlZeigeTag(lid,ds){
+  curLoc=lid;ctrlVerlauf=true;vlModus='tag';vlTag=ds;
+  renderLocTabsCtrl();renderSubTabsCtrl();renderTherapeutenCtrl();
+  const e=document.getElementById('therapeutenCtrl');if(e&&e.scrollIntoView)e.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+// ── Auslastung Historie aus den Kennzahlen ──
+function vlWocheKPI(off,lid,heute){
+  const tage=vlWoche(off),K=tage.map(ds=>kennTag(ds,lid));
+  let W=0,P=0,T=0;K.forEach(k=>{if(k){W+=k.wm||0;P+=k.pg||0;T+=k.termine||0;}});
+  return{off,tage,K,kw:isoWeek(new Date(tage[0]+'T12:00:00')),W,P,
+    ausl:W>0?Math.round(100*P/W):null,termine:T,
+    erfasst:K.filter(Boolean).length,soll:tage.filter(ds=>ds<=heute).length};
+}
+function renderHistorieKenn(el){
+  const heute=isoDay(0),loc=LOCS.find(l=>l.id===histLoc)||LOCS[0],lid=loc.id;
+  let h='<div class="tabs">';
+  LOCS.forEach(l=>{h+=`<button class="tab${lid===l.id?' a':''}" onclick="histLoc='${l.id}';histKennSel=null;renderHistorie()">${l.label}</button>`;});
+  h+='</div>';
+  const erster=kennErster(lid);
+  if(!erster){el.innerHTML=h+vlHinweis('Für '+esc(loc.label)+' sind noch keine Tageswerte gespeichert.');return;}
+  const wochen=[];
+  for(let off=0;off>-104;off--){const w=vlWocheKPI(off,lid,heute);if(w.tage[4]<erster)break;wochen.unshift(w);}
+  const mitW=wochen.filter(w=>w.ausl!=null);
+  const voll=mitW.filter(w=>w.off<0&&w.erfasst===5);
+  const sumW=mitW.reduce((s,w)=>s+w.W,0),sumP=mitW.reduce((s,w)=>s+w.P,0);
+  const schnitt=sumW>0?Math.round(100*sumP/sumW):null;
+  const cur=wochen[wochen.length-1],last=wochen.length>1?wochen[wochen.length-2]:null;
+  const best=voll.length?voll.reduce((a,c)=>c.ausl>a.ausl?c:a):null;
+  const worst=voll.length?voll.reduce((a,c)=>c.ausl<a.ausl?c:a):null;
+  const pz=v=>v==null?'–':v+'%',fc=v=>v==null?'var(--muted)':auslColor(v);
+  h+='<div class="hero" style="grid-template-columns:repeat(4,1fr)">';
+  h+=hCard('Diese Woche','KW '+cur.kw+' · '+cur.erfasst+' von '+cur.soll+' Tagen',pz(cur.ausl),fc(cur.ausl));
+  h+=hCard('Letzte KW',last?'KW '+last.kw+' · '+last.erfasst+' von 5 Tagen':'–',pz(last&&last.ausl),fc(last&&last.ausl));
+  h+=hCard('Schnitt','seit '+vlLabel(erster,{day:'2-digit',month:'2-digit',year:'numeric'}),pz(schnitt),fc(schnitt));
+  h+=hCard('Beste / schlechteste KW',voll.length?'nur vollständige Wochen':'noch keine vollständige Woche',
+    best?best.ausl+' / '+worst.ausl+'%':'–',best?'var(--teal)':'var(--muted)');
+  h+='</div>';
+  if(histKennSel==null||!wochen.some(w=>w.off===histKennSel))histKennSel=(last&&last.erfasst?last:cur).off;
+  h+='<div class="ausl-card"><h4>Auslastung je Kalenderwoche · '+esc(loc.label)+' · Patientenzeit ÷ Arbeitszeit · graue Linie = Ziel 90 % · KW anklicken</h4>';
+  wochen.forEach(w=>{
+    const sel=w.off===histKennSel,v=w.ausl;
+    h+=`<div class="ausl-row" style="cursor:pointer;border-radius:8px;${sel?'box-shadow:0 0 0 2px var(--red)':''}" onclick="histKennSel=${w.off};renderHistorie()">`;
+    h+=`<span class="ausl-label" style="width:60px">KW ${w.kw}</span>`;
+    if(v==null)h+='<div class="ausl-bar vl-leer-bar">keine Daten</div><span class="ausl-val" style="color:var(--muted)">–</span>';
+    else h+=`<div class="ausl-bar"><div class="ausl-fill" style="width:${Math.min(100,Math.max(5,v))}%;background:${auslBg(v)}">${v}%</div><div class="ausl-target" style="left:90%"></div></div><span class="ausl-val" style="color:${auslColor(v)}">${v}%</span>`;
+    h+=`<span style="font-size:9px;width:130px;text-align:right;color:${w.erfasst<w.soll?'var(--amber)':'var(--muted)'}">${w.erfasst} von ${w.soll} Tagen${w.erfasst?' · '+w.termine+' T.':''}</span></div>`;
+  });
+  h+='</div>';
+  const w=wochen.find(x=>x.off===histKennSel);
+  if(w){
+    h+=`<div class="ausl-card"><h4>KW ${w.kw} · ${vlLabel(w.tage[0],{day:'2-digit',month:'2-digit'})}–${vlLabel(w.tage[4],{day:'2-digit',month:'2-digit',year:'numeric'})} · Tag anklicken für die Therapeuten</h4>`;
+    w.tage.forEach((ds,i)=>{
+      const k=w.K[i];
+      h+=`<div class="ausl-row" style="border-radius:8px;${k?'cursor:pointer':''}" ${k?`onclick="vlZeigeTag('${lid}','${ds}')"`:''}><span class="ausl-label" style="width:60px">${esc(vlLabel(ds,{weekday:'short',day:'2-digit'}))}</span>`;
+      if(!k)h+=`<div class="ausl-bar vl-leer-bar">${ds>heute?'kommt noch':'keine Daten'}</div><span class="ausl-val" style="color:var(--muted)">–</span><span style="font-size:9px;width:170px"></span>`;
+      else{const v=k.ausl||0;
+        h+=`<div class="ausl-bar"><div class="ausl-fill" style="width:${Math.min(100,Math.max(5,v))}%;background:${auslBg(v)}">${v}%</div><div class="ausl-target" style="left:90%"></div></div><span class="ausl-val" style="color:${auslColor(v)}">${v}%</span>`
+          +`<span style="font-size:9px;color:var(--muted);width:170px;text-align:right">${k.termine||0} Termine · ${k.th||0} Th.${k.abwesend?' · '+k.abwesend+' abw.':''} · ${k.freiMin||0} min Lücken</span>`;}
+      h+='</div>';
+    });
+    h+='</div>';
+  }
+  h+='<div class="vl-fuss">Quelle: Tageswerte, die der Patientenchecker beim Öffnen in kennzahlen/kennzahlen-JJJJ-MM.json speichert ('
+    +KENN_HIST.monate.map(m=>esc(m)).join(', ')+'). Tage ohne gespeicherten Wert fehlen in der Rechnung und sind als „keine Daten" markiert.</div>';
   el.innerHTML=h;
 }
 
@@ -2630,7 +2940,10 @@ function hBar(label,v,onclick,sel,ceil){
 }
 function renderHistorie(){
   const el=document.getElementById('histDiv');if(!el)return;
-  if(!histKWs||!histKWs.length){el.innerHTML='<div style="color:var(--muted);font-size:12px;padding:12px">Keine Historie-Daten geladen (auslastung_historie_werneck.json prüfen).</div>';return;}
+  // Die Kennzahlen gehen vor: auslastung_historie_werneck.json hat nie ein
+  // Flow geliefert, und ohne Lückenliste zählte hProKW jeden Platz als belegt.
+  if(KENN_HIST){renderHistorieKenn(el);return;}
+  if(!histKWs||!histKWs.length){el.innerHTML='<div style="color:var(--muted);font-size:12px;padding:12px">Keine Historie-Daten geladen (Kennzahlen-Monatsdateien unter kennzahlen/ prüfen).</div>';return;}
   const kws=histKWs;if(histSelKW==null)histSelKW=kws[kws.length-1].kw;
   const cur=kws[kws.length-1];
   const withA=kws.filter(w=>w.auslastungWoche!=null);
@@ -3042,11 +3355,13 @@ function renderSubTabsCtrl(){
       const info=analyzeDay(filtered.tp,filtered.az);
       badge=info.aA+'%';bg=info.aA>=90?'var(--teal)':info.aA>=80?'var(--amber)':'var(--red)';
     }
-    h+=`<button class="stab${curSub===d?' a':''}" onclick="curSub='${d}';renderSubTabsCtrl();renderTherapeutenCtrl()">📅 ${d==='heute'?'Heute':getMorgenLabel()} <span class="stab-badge" style="background:${bg}">${badge}</span></button>`;
+    h+=`<button class="stab${!ctrlVerlauf&&curSub===d?' a':''}" onclick="ctrlVerlauf=false;curSub='${d}';renderSubTabsCtrl();renderTherapeutenCtrl()">📅 ${d==='heute'?'Heute':getMorgenLabel()} <span class="stab-badge" style="background:${bg}">${badge}</span></button>`;
   });
+  h+=`<button class="stab${ctrlVerlauf?' a':''}" onclick="ctrlVerlauf=true;renderSubTabsCtrl();renderTherapeutenCtrl()">📜 Verlauf</button>`;
   document.getElementById('subTabsCtrl').innerHTML=h;
 }
 function renderTherapeutenCtrl(){
+  if(ctrlVerlauf){renderVerlaufCtrl();return;}
   const loc=LOCS.find(l=>l.id===curLoc);if(!loc){document.getElementById('therapeutenCtrl').innerHTML='';return;}
   const dd=DATA[loc.suf];if(!dd){document.getElementById('therapeutenCtrl').innerHTML='';return;}
   const dayData=dd[curSub];
@@ -6710,7 +7025,9 @@ function kennLoc(locId,sub){
   // ihrer acht Stunden war Sophia am Patienten" muss auch für den beantwortbar
   // sein, der an dem Tag lückenlos durchgearbeitet hat.
   const th=act.map(t=>({name:t.name,au:t.au,auB:t.auB,
-      wm:r(t.wm),vm:r(t.vm),pm:r(t.pm),aus:r(t.pmAus),ausFahrt:r(t.ausFahrt),
+      // pg (Patientenzeit): damit der Wochenwert im Verlauf exakt aus den
+      // Tagen folgt und nicht aus gerundeten Prozenten (16.12.2026).
+      wm:r(t.wm),vm:r(t.vm),pg:r(t.pg),pm:r(t.pm),aus:r(t.pmAus),ausFahrt:r(t.ausFahrt),
       blk:r(t.blk),rsv:r(t.rsv),son:r(t.son),
       kggFrei:t.kggFrei||0,kggMin:r(t.kggMin),
       // Die Touren dieses Therapeuten, einzeln. Wer außer Haus war und was die
